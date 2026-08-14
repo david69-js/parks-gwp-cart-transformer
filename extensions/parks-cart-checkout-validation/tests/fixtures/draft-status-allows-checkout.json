@@ -7,9 +7,6 @@
         "step": "CHECKOUT_COMPLETION"
       },
       "cart": {
-        "buyerIdentity": {
-          "isAuthenticated": true
-        },
         "cost": {
           "subtotalAmount": {
             "amount": "40.00",
@@ -65,7 +62,7 @@
         "metafield": {
           "jsonValue": {
             "status": "draft",
-            "min_subtotal": 100.0,
+            "min_subtotal": 100,
             "gift_variant_id": "gid://shopify/ProductVariant/999"
           }
         }

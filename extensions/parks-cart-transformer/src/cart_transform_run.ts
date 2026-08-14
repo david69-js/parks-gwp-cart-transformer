@@ -58,17 +58,6 @@ export function cartTransformRun(input: CartTransformRunInput): CartTransformRun
     return NO_CHANGES;
   }
 
-  // The offer requires a logged-in customer (see GWP-PLAN.md). If a marked
-  // gift line somehow exists on an anonymous cart (e.g. the customer logged
-  // out mid-session before the theme JS's next sync), it must not stay
-  // clamped to $0 - the validation function also blocks checkout for this
-  // same case, so leaving it here would be the only enforcement layer left
-  // active, same reasoning as the draft-status check above.
-  if (!input.cart.buyerIdentity?.isAuthenticated) {
-    console.log("[GWP transform] buyer not authenticated, doing nothing");
-    return NO_CHANGES;
-  }
-
   // The offer is US-only (see GWP-PLAN.md). This function used to have no
   // country check at all - it clamped a marked line to $0 regardless of
   // where the order was shipping. That was silent until a customer switched

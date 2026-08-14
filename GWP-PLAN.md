@@ -564,7 +564,6 @@ Which layer enforces what (verified by reading each source, not assumed):
 | Rule | Theme JS | Cart Transform | Validation |
 |---|---|---|---|
 | `status: "draft"` | yes | yes | yes |
-| Customer logged in | yes | yes | yes |
 | US only | yes | yes (country only - see note) | yes (country + currency) |
 | Minimum subtotal | yes | **NO** | yes |
 | `test_mode` + tag | yes | **NO** | **NO** |
@@ -608,8 +607,11 @@ validation still treats it as a real gift. In practice the JS is the only
 thing that adds the line, so this is a small hole - but do not treat test
 mode as "the offer cannot possibly apply to anyone else".
 
-Test mode also stacks on top of the login requirement (point 10): an
-anonymous visitor never qualifies, tag or not.
+Since decision 13, the offer no longer requires a logged-in customer, but an
+anonymous visitor still has no `customer.tags` (Liquid renders `[]` when
+`customer` is falsy - see `gwp-add-to-cart.liquid`), so with `test_mode` on
+an anonymous visitor still never carries the tag and never qualifies. That's
+a side effect of the tag check, not a login gate.
 
 ### Use case 3: turning things off - what NOT to use
 
@@ -1089,3 +1091,71 @@ either would have blocked checkout while the gift sat in the cart. Confirms
 `CartLineCost.subtotalAmount` behaves as documented (cost before line-level
 discounts) in a live discounted checkout, not just against the schema
 description.
+
+### 13. Login requirement removed (reversal of decision 10)
+
+**User's decision:** the offer no longer requires a logged-in customer. An
+anonymous visitor who meets every other condition (status active, US, USD,
+minimum subtotal) now qualifies for the gift exactly like a logged-in one.
+This reverses decision 10 above; that section is left as-is for history, not
+as current behavior.
+
+All three enforcement layers had the gate removed, mirroring how it was
+originally added:
+
+- **Theme JS** (`gwp-add-to-cart.js`): `offerApplies()` no longer checks
+  `config.logged_in`. The `"logged_in"` key was also dropped from the
+  `#gwp-config` script tag (`gwp-add-to-cart.liquid`) - nothing reads it
+  anymore. `customer_tags` stays (still needed for `test_mode`).
+- **Cart Transform** (`cart_transform_run.ts`): the
+  `!input.cart.buyerIdentity?.isAuthenticated -> NO_CHANGES` gate was
+  deleted. `buyerIdentity { isAuthenticated }` was also dropped from the
+  function's `.graphql` input query - it was queried for nothing else - and
+  `generated/api.ts` was regenerated (`shopify app function typegen`)
+  accordingly.
+- **Validation function** (`cart_validations_generate_run.ts`): the
+  "Please log in to your account to receive the free gift." error and its
+  `!input.cart.buyerIdentity?.isAuthenticated` check were deleted from the
+  `giftQuantity > 0` block. `buyerIdentity { isAuthenticated }` was likewise
+  dropped from that function's `.graphql` input query and types
+  regenerated.
+
+**Test fixtures.** `buyerIdentity` was stripped from every fixture's `cart`
+input in both extensions (it's no longer part of either input query, so
+leaving it in would fail schema validation in the test harness). The two
+fixtures that specifically covered the old blocked-when-anonymous behavior
+were repurposed rather than deleted, since "anonymous customer still
+qualifies" is exactly the behavior worth guarding against regressing:
+
+- `not-authenticated-leaves-marked-line-untouched.json` ->
+  `logged-out-customer-still-gets-gift-clamped.json` (transform): a marked
+  line with no `buyerIdentity` in the cart, active status, US - now expects
+  a `lineUpdate` clamping it to $0.00, not `NO_CHANGES`.
+- `not-authenticated-blocks-checkout.json` ->
+  `logged-out-customer-still-qualifies.json` (validation): a $0 marked gift
+  line with $150 qualifying merchandise, US/USD, no `buyerIdentity` in the
+  cart - now expects zero errors, not the old login error.
+
+21/21 tests pass across both extensions (8 transform, 13 validation) after
+the change.
+
+**Documentation-only note:** the "Caveat" under decision 10 about a $0
+catalog-priced gift variant defeating the transform's own $0-clamp check no
+longer applies to authentication (there's nothing left checking it), but the
+underlying point about the transform being the only thing that can tell a
+genuine $0 clamp apart from a $0 catalog price is unrelated to login and
+still stands for the country/status gates that remain.
+
+**Deployed as `parks-gwp-cart-transformer-22`** and **verified live** on
+`testing-david-plus`, logged out (`/account/logout`, confirmed via
+`#gwp-config` no longer containing a `logged_in` key and `customer_tags: []`):
+added 2x "The Complete Snowboard" ($94 each) to cross the $100 threshold via
+a bare `/cart/add.js` - the gift line ("Selling Plans Ski Wax") auto-added at
+$0 with `_gwp_gift: true`, same as a logged-in cart. At `/checkout`, still
+anonymous (no email entered), the gift line showed **FREE**, no error
+banner, and the page reached the Payment section normally - checkout was not
+blocked. Hit the same known gotcha documented under decision 10 mid-test: the
+browser was initially pinned to a stale `dev-` extension preview bundle
+(`#gwp-config` still showed the old `logged_in` key from before this
+change); `shopify app dev clean --store testing-david-plus.myshopify.com`
+restored the released v22 bundle before the test above was retried.

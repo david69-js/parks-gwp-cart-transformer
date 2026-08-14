@@ -9,9 +9,6 @@
         }
       },
       "cart": {
-        "buyerIdentity": {
-          "isAuthenticated": true
-        },
         "lines": [
           {
             "id": "gid://shopify/CartLine/1",

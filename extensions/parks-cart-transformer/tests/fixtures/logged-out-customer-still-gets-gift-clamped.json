@@ -9,9 +9,6 @@
         }
       },
       "cart": {
-        "buyerIdentity": {
-          "isAuthenticated": false
-        },
         "lines": [
           {
             "id": "gid://shopify/CartLine/1",
@@ -30,14 +27,27 @@
         "metafield": {
           "jsonValue": {
             "status": "active",
-            "min_subtotal": 100.0,
+            "min_subtotal": 100,
             "gift_variant_id": "gid://shopify/ProductVariant/999"
           }
         }
       }
     },
     "output": {
-      "operations": []
+      "operations": [
+        {
+          "lineUpdate": {
+            "cartLineId": "gid://shopify/CartLine/1",
+            "price": {
+              "adjustment": {
+                "fixedPricePerUnit": {
+                  "amount": "0.00"
+                }
+              }
+            }
+          }
+        }
+      ]
     }
   }
 }

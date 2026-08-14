@@ -7,9 +7,6 @@
         "step": "CHECKOUT_COMPLETION"
       },
       "cart": {
-        "buyerIdentity": {
-          "isAuthenticated": false
-        },
         "cost": {
           "subtotalAmount": {
             "amount": "150.00",
@@ -64,7 +61,7 @@
       "shop": {
         "metafield": {
           "jsonValue": {
-            "min_subtotal": 100.0,
+            "min_subtotal": 100,
             "gift_variant_id": "gid://shopify/ProductVariant/999"
           }
         }
@@ -79,12 +76,7 @@
       "operations": [
         {
           "validationAdd": {
-            "errors": [
-              {
-                "message": "Please log in to your account to receive the free gift.",
-                "target": "$.cart"
-              }
-            ]
+            "errors": []
           }
         }
       ]

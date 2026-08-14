@@ -93,10 +93,11 @@ export function cartValidationsGenerateRun(input: CartValidationsGenerateRunInpu
   // ...AND that is actually free at this point. The Cart Transform runs
   // BEFORE this function (transform -> discounts -> validation), so the
   // price seen here is the post-transform price: the transform only clamps
-  // a marked line to $0 when the offer genuinely applies (active, buyer
-  // authenticated - see cart_transform_run.ts). A marked line that is NOT
-  // $0 is therefore a line the transform deliberately refused to make
-  // free - e.g. it is left over in the cart after the customer logged out.
+  // a marked line to $0 when the offer genuinely applies (active, US - see
+  // cart_transform_run.ts). A marked line that is NOT $0 is therefore a
+  // line the transform deliberately refused to make free - e.g. status was
+  // set to draft, or the delivery country changed, after the line was
+  // added.
   //
   // That distinction is essential, not cosmetic: an error emitted here
   // blocks EVERY cart mutation while the condition holds, including the
@@ -130,18 +131,6 @@ export function cartValidationsGenerateRun(input: CartValidationsGenerateRunInpu
   const errors: ValidationError[] = [];
 
   if (giftQuantity > 0) {
-    // The offer requires a logged-in customer. Anonymous checkout with a
-    // marked gift line must be blocked here even though the theme JS
-    // already tries not to add the gift in that case - this is the layer
-    // that can't be bypassed by skipping the storefront (e.g. the customer
-    // logged out after the gift was added, or hit checkout directly).
-    if (!input.cart.buyerIdentity?.isAuthenticated) {
-      errors.push({
-        message: "Please log in to your account to receive the free gift.",
-        target: "$.cart",
-      });
-    }
-
     // The offer is US-only, in USD. This used to be a blanket early return
     // ("not US/USD -> allow checkout, don't enforce anything") before
     // giftQuantity was even computed. That was backwards: the Cart Transform

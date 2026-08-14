@@ -7,9 +7,6 @@
         "step": "CHECKOUT_COMPLETION"
       },
       "cart": {
-        "buyerIdentity": {
-          "isAuthenticated": true
-        },
         "cost": {
           "subtotalAmount": {
             "amount": "50.00",
