@@ -566,7 +566,7 @@ Which layer enforces what (verified by reading each source, not assumed):
 | `status: "draft"` | yes | yes | yes |
 | US only | yes | yes (country only - see note) | yes (country + currency) |
 | Minimum subtotal | yes | **NO** | yes |
-| `test_mode` + tag | yes | **NO** | **NO** |
+| `test_mode` + tag | yes | login only - see decision 14 | login only - see decision 14 |
 | Only one gift | no | merges duplicates | yes |
 
 The transform checks country, not currency: its `Cart` type has no `cost`
@@ -599,19 +599,23 @@ required, and nothing else is sufficient.
 the configured tag, so the offer can be rehearsed on a live store without
 exposing it to real shoppers.
 
-**Important: test mode is enforced in the storefront JS only** (0 references
-in either function - grep to confirm). It controls *who is offered the
-gift*; it is not a security boundary. If a marked gift line reaches the cart
-of a customer without the tag, the transform still prices it at $0 and the
-validation still treats it as a real gift. In practice the JS is the only
-thing that adds the line, so this is a small hole - but do not treat test
-mode as "the offer cannot possibly apply to anyone else".
+**Test mode's tag check is enforced in the storefront JS only.** It controls
+*who is offered the gift*; it is not a full security boundary. If a marked
+gift line reaches the cart of a customer without the tag, the transform
+still prices it at $0 and the validation still treats it as a real gift. In
+practice the JS is the only thing that adds the line, so this is a small
+hole - but do not treat test mode as "the offer cannot possibly apply to
+anyone else".
 
-Since decision 13, the offer no longer requires a logged-in customer, but an
-anonymous visitor still has no `customer.tags` (Liquid renders `[]` when
-`customer` is falsy - see `gwp-add-to-cart.liquid`), so with `test_mode` on
-an anonymous visitor still never carries the tag and never qualifies. That's
-a side effect of the tag check, not a login gate.
+Since decision 14, both functions DO now check one piece of this
+server-side: while `test_mode` is on, an unauthenticated cart is refused
+exactly like `status: "draft"`. Exact tag matching still can't be done
+server-side (see decision 14 for why - a real GraphQL limitation, not an
+oversight), so a logged-in customer without the tag can still reach the
+functions with a marked line during test mode; that residual hole is
+unchanged from before. What closed is the anonymous case: a crafted request
+with no account at all can no longer get a free $0 line while test mode is
+on.
 
 ### Use case 3: turning things off - what NOT to use
 
@@ -1078,6 +1082,40 @@ merchandise total is unchanged. If that matters, the fix is a second condition
 on what is actually paid (`cart.cost.subtotalAmount >= some floor`) - ask
 before adding it, it is a merchandising call.
 
+**Gap found during adversarial testing (2026-08-13) - FIXED.** The threshold
+check was `qualifyingSubtotal < configuration.min_subtotal`. If `min_subtotal`
+was ever missing from the shop's metafield (an incomplete/legacy config, or a
+manual metafield edit via the Admin API/GraphiQL that skips the app's own
+admin action UI), `configuration.min_subtotal` was `undefined` at runtime and
+`x < undefined` is always `false` in JavaScript - so the threshold silently
+stopped being enforced altogether, for any subtotal including $0. Confirmed
+empirically: a $0 cart holding only the $0 gift line, with no `min_subtotal`
+key in the config, produced zero validation errors. A related risk from the
+same root cause: if `min_subtotal` were ever a non-number (e.g. a string) and
+the old code's threshold condition was met, `.toFixed(2)` on a string would
+have thrown.
+
+**User's decision:** fix it - treat a missing or non-numeric `min_subtotal`
+as "does not qualify" (fail closed on the offer), not "no threshold to
+enforce."
+
+**Implementation:** `Configuration.min_subtotal` changed from `number` to
+`number | undefined`, honestly reflecting that it's an untyped metafield
+read. A `minSubtotal` local is computed as
+`typeof configuration.min_subtotal === "number" && Number.isFinite(...) ? configuration.min_subtotal : null`
+right before the threshold comparison; `null` pushes a new error ("This gift
+offer isn't configured correctly. Please contact support.") instead of
+silently skipping the check, and also short-circuits before `.toFixed()` can
+ever be called on a non-number. This only affects the failure path - a
+well-formed numeric `min_subtotal` behaves exactly as before.
+
+Two fixtures cover it: `missing-min-subtotal-blocks-checkout.json` (no
+`min_subtotal` key at all) and `non-numeric-min-subtotal-blocks-checkout.json`
+(`min_subtotal: "one hundred"`) - both now expect the new configuration-error
+message instead of zero errors. 21/21 validation tests pass (12 transform
+tests unaffected - the transform never read `min_subtotal`). Not yet
+deployed - implemented and tested locally only.
+
 **Verified live on v19**, `testing-david-plus`, two separate real discount
 codes, both against merchandise gross $101.00 (min_subtotal $100):
 
@@ -1159,3 +1197,73 @@ browser was initially pinned to a stale `dev-` extension preview bundle
 (`#gwp-config` still showed the old `logged_in` key from before this
 change); `shopify app dev clean --store testing-david-plus.myshopify.com`
 restored the released v22 bundle before the test above was retried.
+
+**Rolled back afterward:** David decided he did not want the login-removal
+change live yet ("no lo quiero mandar") - `parks-gwp-cart-transformer-21`
+was re-released as the active version, so `testing-david-plus` is currently
+back on the pre-decision-13 behavior (login still required). The code above
+stays committed on `main`, just not deployed. Decision 14 below was
+implemented and tested locally on top of it, also not yet deployed.
+
+### 14. Test mode requires login, enforced server-side within its own gate
+
+**User's decision:** while `test_mode` is on, the offer should work "tipo
+draft" (behave exactly like `status: "draft"`) for anyone who is not a
+logged-in customer carrying the configured `test_tag`. Decision 13 removed
+login as a global requirement; this reintroduces it, but scoped strictly to
+`test_mode`, not as a return to decision 10's blanket rule.
+
+**What was actually asked vs. what the platform allows.** The full ask was
+"logged in AND has the specific tag," checked server-side in both functions.
+That's not fully buildable: the Function schema's `Customer` type only
+exposes `hasAnyTag(tags: [String!]!)` / `hasTags(tags: [String!]!)` - both
+require the tag list as a literal argument written into the `.graphql` file
+at build time. The tag(s) to check only exist at runtime, inside the same
+`shop.metafield.jsonValue` this function is already reading - there is no
+GraphQL mechanism (not a Shopify quirk, a fundamental one) for feeding one
+field's resolved value back into another field's argument within a single
+query. This was surfaced to the user before writing any code; the agreed
+scope is: **server-side enforces login only; exact tag matching stays
+JS-only**, same as it already was for the non-test-mode case.
+
+**Implementation**, mirroring the `status: "draft"` gate immediately above
+it in both functions:
+
+- Both `.graphql` input queries have `buyerIdentity { isAuthenticated }`
+  back (removed in decision 13, since nothing used it at the time).
+- `Configuration` gained `test_mode?: boolean` in both functions.
+- Cart Transform: `if (configuration.test_mode && !input.cart.buyerIdentity?.isAuthenticated) return NO_CHANGES` -
+  placed right after the `status: "draft"` check, before the country check.
+- Validation: same condition, `return { operations: [] }` - placed right
+  after the `status: "draft"` check, before `giftQuantity` is computed. This
+  means an anonymous cart under test mode gets zero enforcement at all
+  (exactly like draft), not a login error - consistent with decision 13
+  having removed the login-required error message for the normal case.
+
+**Critical placement detail:** the new check is nested strictly inside
+`if (configuration.test_mode && ...)`. When `test_mode` is false or unset
+(the normal, non-test operating mode), this check has zero effect and an
+anonymous customer still qualifies exactly as decision 13 established -
+that regression is guarded by two dedicated fixtures
+(`test-mode-off-anonymous-still-clamps-price.json` for the transform,
+`test-mode-off-anonymous-still-qualifies.json` for validation) with
+`test_mode` explicitly set to `false`.
+
+**Fixtures added:**
+- Transform: `test-mode-anonymous-leaves-marked-line-untouched.json`
+  (test_mode true, no buyerIdentity → `NO_CHANGES`, acts like draft),
+  `test-mode-authenticated-still-clamps-price.json` (test_mode true,
+  authenticated → normal $0 clamp), and the regression guard above.
+- Validation: `test-mode-anonymous-allows-checkout.json` (test_mode true, no
+  buyerIdentity, deliberately built with a below-threshold subtotal AND a
+  double gift-quantity line - both would normally produce errors - to prove
+  the early return truly skips every other check, same pattern as
+  `draft-status-allows-checkout.json`), `test-mode-authenticated-still-
+  enforces-threshold.json` (test_mode true, authenticated, below threshold →
+  still blocked, proving test mode + login doesn't waive the other rules),
+  and the regression guard above.
+
+27/27 tests pass across both extensions (11 transform, 16 validation) after
+the change. Not yet deployed (see rollback note above) - implemented and
+tested locally only, per standing instruction not to deploy/commit/push
+without being asked each time.

@@ -1,0 +1,95 @@
+{
+  "payload": {
+    "export": "cart-validations-generate-run",
+    "target": "cart.validations.generate.run",
+    "input": {
+      "buyerJourney": {
+        "step": "CHECKOUT_COMPLETION"
+      },
+      "cart": {
+        "buyerIdentity": {
+          "isAuthenticated": true
+        },
+        "cost": {
+          "subtotalAmount": {
+            "amount": "40.00",
+            "currencyCode": "USD"
+          }
+        },
+        "lines": [
+          {
+            "quantity": 1,
+            "cost": {
+              "amountPerQuantity": {
+                "amount": "0.0"
+              },
+              "subtotalAmount": {
+                "amount": "0.0"
+              },
+              "totalAmount": {
+                "amount": "0.0"
+              }
+            },
+            "merchandise": {
+              "__typename": "ProductVariant",
+              "id": "gid://shopify/ProductVariant/999"
+            },
+            "giftMarker": {
+              "value": "true"
+            },
+            "discountAllocations": []
+          },
+          {
+            "quantity": 1,
+            "cost": {
+              "amountPerQuantity": {
+                "amount": "40.0"
+              },
+              "subtotalAmount": {
+                "amount": "40.0"
+              },
+              "totalAmount": {
+                "amount": "40.0"
+              }
+            },
+            "merchandise": {
+              "__typename": "ProductVariant",
+              "id": "gid://shopify/ProductVariant/111"
+            },
+            "giftMarker": null,
+            "discountAllocations": []
+          }
+        ]
+      },
+      "shop": {
+        "metafield": {
+          "jsonValue": {
+            "status": "active",
+            "test_mode": true,
+            "min_subtotal": 100,
+            "gift_variant_id": "gid://shopify/ProductVariant/999"
+          }
+        }
+      },
+      "localization": {
+        "country": {
+          "isoCode": "US"
+        }
+      }
+    },
+    "output": {
+      "operations": [
+        {
+          "validationAdd": {
+            "errors": [
+              {
+                "message": "Your order must be at least $100.00 to qualify for the free gift.",
+                "target": "$.cart"
+              }
+            ]
+          }
+        }
+      ]
+    }
+  }
+}

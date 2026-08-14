@@ -65,7 +65,10 @@
               }
             ]
           }
-        ]
+        ],
+        "buyerIdentity": {
+          "isAuthenticated": true
+        }
       },
       "shop": {
         "metafield": {

@@ -9,6 +9,7 @@ const NO_CHANGES: CartTransformRunResult = {
 
 type Configuration = {
   status?: string;
+  test_mode?: boolean;
   gift_variant_id: string;
 };
 
@@ -55,6 +56,22 @@ export function cartTransformRun(input: CartTransformRunInput): CartTransformRun
   // also turns itself off in draft - see GWP-PLAN.md).
   if (configuration.status === "draft") {
     console.log("[GWP transform] status draft, doing nothing");
+    return NO_CHANGES;
+  }
+
+  // Test mode restricts the offer to logged-in testers (see GWP-PLAN.md,
+  // "test mode requires login"). The theme JS also gates on a specific
+  // customer tag, but that check cannot be reproduced here: the Function
+  // schema's `Customer.hasAnyTag(tags: [...])` needs the tag list as a
+  // literal argument at query-build time, and the configured tag only
+  // exists at runtime, inside the same metafield this function is already
+  // reading - there is no way for one field's resolved value to become
+  // another field's argument within a single GraphQL query. Authentication
+  // is the strongest check this layer can make; exact tag matching stays
+  // JS-only. While test mode is on, an anonymous cart is treated exactly
+  // like status "draft" - the offer does not apply to it at all.
+  if (configuration.test_mode && !input.cart.buyerIdentity?.isAuthenticated) {
+    console.log("[GWP transform] test mode active, buyer not authenticated, doing nothing");
     return NO_CHANGES;
   }
 

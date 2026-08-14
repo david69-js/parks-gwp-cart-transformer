@@ -1,0 +1,89 @@
+{
+  "payload": {
+    "export": "cart-validations-generate-run",
+    "target": "cart.validations.generate.run",
+    "input": {
+      "buyerJourney": {
+        "step": "CHECKOUT_COMPLETION"
+      },
+      "cart": {
+        "buyerIdentity": {
+          "isAuthenticated": true
+        },
+        "cost": {
+          "subtotalAmount": {
+            "amount": "110.00",
+            "currencyCode": "USD"
+          }
+        },
+        "lines": [
+          {
+            "quantity": 1,
+            "cost": {
+              "amountPerQuantity": {
+                "amount": "30.0"
+              },
+              "subtotalAmount": {
+                "amount": "30.0"
+              },
+              "totalAmount": {
+                "amount": "30.0"
+              }
+            },
+            "merchandise": {
+              "__typename": "ProductVariant",
+              "id": "gid://shopify/ProductVariant/111"
+            },
+            "giftMarker": {
+              "value": "true"
+            },
+            "discountAllocations": []
+          },
+          {
+            "quantity": 1,
+            "cost": {
+              "amountPerQuantity": {
+                "amount": "80.0"
+              },
+              "subtotalAmount": {
+                "amount": "80.0"
+              },
+              "totalAmount": {
+                "amount": "80.0"
+              }
+            },
+            "merchandise": {
+              "__typename": "ProductVariant",
+              "id": "gid://shopify/ProductVariant/222"
+            },
+            "giftMarker": null,
+            "discountAllocations": []
+          }
+        ]
+      },
+      "shop": {
+        "metafield": {
+          "jsonValue": {
+            "status": "active",
+            "min_subtotal": 100,
+            "gift_variant_id": "gid://shopify/ProductVariant/999"
+          }
+        }
+      },
+      "localization": {
+        "country": {
+          "isoCode": "US"
+        }
+      }
+    },
+    "output": {
+      "operations": [
+        {
+          "validationAdd": {
+            "errors": []
+          }
+        }
+      ]
+    }
+  }
+}

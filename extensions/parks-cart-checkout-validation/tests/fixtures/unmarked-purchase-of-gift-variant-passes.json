@@ -34,7 +34,10 @@
             "giftMarker": null,
             "discountAllocations": []
           }
-        ]
+        ],
+        "buyerIdentity": {
+          "isAuthenticated": true
+        }
       },
       "shop": {
         "metafield": {

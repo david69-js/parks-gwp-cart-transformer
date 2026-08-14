@@ -30,7 +30,10 @@
             },
             "giftMarker": null
           }
-        ]
+        ],
+        "buyerIdentity": {
+          "isAuthenticated": true
+        }
       },
       "shop": {
         "metafield": {

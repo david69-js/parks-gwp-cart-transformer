@@ -21,7 +21,10 @@
               "value": "true"
             }
           }
-        ]
+        ],
+        "buyerIdentity": {
+          "isAuthenticated": true
+        }
       },
       "shop": {
         "metafield": {

@@ -7,7 +7,12 @@ import type {
 
 type Configuration = {
   status?: string;
-  min_subtotal: number;
+  test_mode?: boolean;
+  // Optional on purpose, even though the app's admin UI always sets it: this
+  // is an untyped read of a shop metafield (`as Configuration` below), and a
+  // missing/legacy config or a hand-edited metafield can genuinely omit it -
+  // see the runtime guard around `minSubtotal` further down.
+  min_subtotal?: number;
   gift_variant_id: string;
 };
 
@@ -68,6 +73,22 @@ export function cartValidationsGenerateRun(input: CartValidationsGenerateRunInpu
   // setups keep working exactly as before this setting existed.
   if (configuration.status === "draft") {
     console.log("[GWP validation] status is draft, allowing checkout");
+    return { operations: [] };
+  }
+
+  // Test mode restricts the offer to logged-in testers (see GWP-PLAN.md,
+  // "test mode requires login"). Exact tag matching (`test_tag`) stays
+  // JS-only, same as before - `Customer.hasAnyTag(tags: [...])` needs the
+  // tag list as a literal argument at query-build time, and the configured
+  // tag only exists at runtime inside this same metafield, so it cannot be
+  // fed into that argument from within this query. Authentication is the
+  // strongest check this layer can make. While test mode is on, an
+  // anonymous checkout is treated exactly like status "draft" - allowed,
+  // nothing enforced - not blocked with a login error, so this stays
+  // consistent with the login requirement having been removed for the
+  // normal (test_mode off) case.
+  if (configuration.test_mode && !input.cart.buyerIdentity?.isAuthenticated) {
+    console.log("[GWP validation] test mode active, buyer not authenticated, allowing checkout");
     return { operations: [] };
   }
 
@@ -192,9 +213,34 @@ export function cartValidationsGenerateRun(input: CartValidationsGenerateRunInpu
       }),
     );
 
-    if (qualifyingSubtotal < configuration.min_subtotal) {
+    // `min_subtotal` comes from an untyped metafield read (`as Configuration`
+    // above), not something the compiler actually checked - a missing or
+    // legacy config, or a metafield edited by hand outside the admin action
+    // (e.g. via GraphiQL, which this project's own debugging has used), can
+    // omit it or store the wrong type. `qualifyingSubtotal < undefined` is
+    // always `false` in JavaScript, so a missing value used to disable the
+    // threshold entirely instead of enforcing it - confirmed live with a $0
+    // cart and no `min_subtotal` in the config producing zero errors. Treat
+    // an invalid threshold as "does not qualify" (fail closed on the offer),
+    // not "no threshold" - this also guards `.toFixed()` below, which throws
+    // if `min_subtotal` isn't actually a number.
+    const minSubtotal =
+      typeof configuration.min_subtotal === "number" && Number.isFinite(configuration.min_subtotal)
+        ? configuration.min_subtotal
+        : null;
+
+    if (minSubtotal === null) {
+      console.log(
+        "[GWP validation] min_subtotal missing or invalid in config, blocking rather than granting an unconditioned gift",
+        JSON.stringify(configuration.min_subtotal),
+      );
       errors.push({
-        message: `Your order must be at least $${configuration.min_subtotal.toFixed(2)} to qualify for the free gift.`,
+        message: "This gift offer isn't configured correctly. Please contact support.",
+        target: "$.cart",
+      });
+    } else if (qualifyingSubtotal < minSubtotal) {
+      errors.push({
+        message: `Your order must be at least $${minSubtotal.toFixed(2)} to qualify for the free gift.`,
         target: "$.cart",
       });
     }

@@ -56,7 +56,8 @@
             "giftMarker": null,
             "discountAllocations": []
           }
-        ]
+        ],
+        "buyerIdentity": null
       },
       "shop": {
         "metafield": {
