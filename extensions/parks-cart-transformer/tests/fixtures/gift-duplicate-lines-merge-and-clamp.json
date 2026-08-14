@@ -34,7 +34,10 @@
           }
         ],
         "buyerIdentity": {
-          "isAuthenticated": true
+          "isAuthenticated": true,
+          "customer": {
+            "hasTestTag": false
+          }
         }
       },
       "shop": {

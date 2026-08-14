@@ -166,7 +166,6 @@ function Extension() {
   const [minSubtotal, setMinSubtotal] = useState('');
   const [status, setStatus] = useState('active');
   const [testMode, setTestMode] = useState(false);
-  const [testTag, setTestTag] = useState('');
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState(null);
@@ -224,7 +223,6 @@ function Extension() {
         // working exactly as before this setting existed.
         setStatus(existing?.status === 'draft' ? 'draft' : 'active');
         setTestMode(Boolean(existing?.test_mode));
-        setTestTag(Array.isArray(existing?.test_tag) ? (existing.test_tag[0] ?? '') : '');
 
         let product = null;
 
@@ -309,18 +307,19 @@ function Extension() {
       if (!giftVariantId) {
         throw new Error("Select which variant is the free gift.");
       }
-      if (testMode && !testTag.trim()) {
-        throw new Error("Enter a customer tag while test mode is on.");
-      }
 
       const value = JSON.stringify({
         status: status,
         min_subtotal: parsedMinSubtotal,
         gift_variant_id: giftVariantId,
         test_mode: testMode,
-        // Always an array (even empty) so the validation function's input
-        // query can bind it directly to a non-null `[String!]!` argument.
-        test_tag: testMode && testTag.trim() ? [testTag.trim()] : [],
+        // The test tag itself is NOT saved here anymore - both server-side
+        // Functions have "gwp-test" hardcoded into their GraphQL queries
+        // (see cart_transform_run.graphql / cart_validations_generate_run.graphql),
+        // since a Function query can't use a metafield value it reads as an
+        // argument to another field in that same query. Making this
+        // "configurable" here would just let the admin UI, the theme JS, and
+        // the two Functions silently disagree about which tag is required.
       });
 
       console.log("GWP saving config", {ownerId: shopId, namespace: NAMESPACE, key: KEY, value});
@@ -406,16 +405,15 @@ function Extension() {
             />
             <s-switch
               label="Test mode"
-              details="While on, only logged-in customers with the tag below get the gift. Everyone else sees no change."
+              details="While on, only logged-in customers tagged &quot;gwp-test&quot; get the gift. Everyone else sees no change."
               checked={testMode}
               onChange={(e) => setTestMode(e.currentTarget.checked)}
             />
             {testMode && (
-              <s-text-field
-                label="Test customer tag"
-                value={testTag}
-                onChange={(e) => setTestTag(e.currentTarget.value)}
-              />
+              <s-banner tone="info">
+                Add the tag <s-text fontWeight="bold">gwp-test</s-text> to any customer you want to test with. This
+                tag is fixed - it can't be changed here.
+              </s-banner>
             )}
           </>
         )}

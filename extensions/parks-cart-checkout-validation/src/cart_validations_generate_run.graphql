@@ -10,6 +10,9 @@ query CartValidationsGenerateRunInput {
   cart {
     buyerIdentity {
       isAuthenticated
+      customer {
+        hasTestTag: hasAnyTag(tags: ["gwp-test"])
+      }
     }
     cost {
       subtotalAmount {

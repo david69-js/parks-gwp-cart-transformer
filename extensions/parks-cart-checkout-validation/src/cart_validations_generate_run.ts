@@ -76,20 +76,29 @@ export function cartValidationsGenerateRun(input: CartValidationsGenerateRunInpu
     return { operations: [] };
   }
 
-  // Test mode restricts the offer to logged-in testers (see GWP-PLAN.md,
-  // "test mode requires login"). Exact tag matching (`test_tag`) stays
-  // JS-only, same as before - `Customer.hasAnyTag(tags: [...])` needs the
-  // tag list as a literal argument at query-build time, and the configured
-  // tag only exists at runtime inside this same metafield, so it cannot be
-  // fed into that argument from within this query. Authentication is the
-  // strongest check this layer can make. While test mode is on, an
-  // anonymous checkout is treated exactly like status "draft" - allowed,
-  // nothing enforced - not blocked with a login error, so this stays
-  // consistent with the login requirement having been removed for the
-  // normal (test_mode off) case.
-  if (configuration.test_mode && !input.cart.buyerIdentity?.isAuthenticated) {
-    console.log("[GWP validation] test mode active, buyer not authenticated, allowing checkout");
-    return { operations: [] };
+  // Test mode restricts the offer to logged-in testers carrying the
+  // "gwp-test" tag (see GWP-PLAN.md, "test mode requires login and tag").
+  // The tag is HARDCODED here, not read from the config metafield -
+  // `Customer.hasAnyTag(tags: [...])` needs the tag list as a literal
+  // argument at query-build time (see cart_validations_generate_run.graphql),
+  // so it can never be sourced from a value this same query reads
+  // elsewhere. If this literal ever changes, it must change in ALL THREE
+  // places at once: here, cart_transform_run.ts, and gwp-add-to-cart.js's
+  // TEST_TAG constant - none of them can discover the others' value. While
+  // test mode is on, a checkout missing either condition is treated exactly
+  // like status "draft" - allowed, nothing enforced - not blocked with an
+  // error, consistent with the login requirement having been removed for
+  // the normal (test_mode off) case.
+  if (configuration.test_mode) {
+    const isAuthenticated = Boolean(input.cart.buyerIdentity?.isAuthenticated);
+    const hasTestTag = Boolean(input.cart.buyerIdentity?.customer?.hasTestTag);
+    if (!isAuthenticated || !hasTestTag) {
+      console.log("[GWP validation] test mode active, buyer missing login or the gwp-test tag, allowing checkout", {
+        isAuthenticated,
+        hasTestTag,
+      });
+      return { operations: [] };
+    }
   }
 
   // Count lines matching the gift variant AND carrying the "_gwp_gift"

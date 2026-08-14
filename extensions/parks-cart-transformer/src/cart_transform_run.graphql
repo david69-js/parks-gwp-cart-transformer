@@ -7,6 +7,9 @@ query CartTransformRunInput {
   cart {
     buyerIdentity {
       isAuthenticated
+      customer {
+        hasTestTag: hasAnyTag(tags: ["gwp-test"])
+      }
     }
     lines {
       id

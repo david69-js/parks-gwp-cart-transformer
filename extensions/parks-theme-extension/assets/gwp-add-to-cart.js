@@ -29,6 +29,15 @@
 
   var giftVariantId = Number(String(config.gift_variant_id).split('/').pop());
   var minSubtotal = Number(config.min_subtotal);
+  // Hardcoded, not read from config: the two server-side Functions can only
+  // check a customer's tags against a literal argument written into their
+  // .graphql query at build time (GraphQL can't feed a metafield value back
+  // into another field's argument within the same query), so the tag can no
+  // longer be merchant-configurable without the three layers silently
+  // disagreeing. If this ever changes, it must change here AND in
+  // cart_transform_run.ts AND cart_validations_generate_run.ts - none of
+  // them can discover the others' value.
+  var TEST_TAG = 'gwp-test';
   var GIFT_MARKER_KEY = '_gwp_gift';
   var GIFT_MESSAGE_KEY = 'Gift';
   var GIFT_MESSAGE_VALUE = 'Free Gift With Purchase';
@@ -77,12 +86,8 @@
       return false;
     }
     if (config.test_mode) {
-      var testTags = Array.isArray(config.test_tag) ? config.test_tag : [];
       var customerTags = Array.isArray(config.customer_tags) ? config.customer_tags : [];
-      var hasTestTag = testTags.some(function (tag) {
-        return customerTags.indexOf(tag) !== -1;
-      });
-      if (!hasTestTag) {
+      if (customerTags.indexOf(TEST_TAG) === -1) {
         return false;
       }
     }

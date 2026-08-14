@@ -59,20 +59,29 @@ export function cartTransformRun(input: CartTransformRunInput): CartTransformRun
     return NO_CHANGES;
   }
 
-  // Test mode restricts the offer to logged-in testers (see GWP-PLAN.md,
-  // "test mode requires login"). The theme JS also gates on a specific
-  // customer tag, but that check cannot be reproduced here: the Function
-  // schema's `Customer.hasAnyTag(tags: [...])` needs the tag list as a
-  // literal argument at query-build time, and the configured tag only
-  // exists at runtime, inside the same metafield this function is already
-  // reading - there is no way for one field's resolved value to become
-  // another field's argument within a single GraphQL query. Authentication
-  // is the strongest check this layer can make; exact tag matching stays
-  // JS-only. While test mode is on, an anonymous cart is treated exactly
-  // like status "draft" - the offer does not apply to it at all.
-  if (configuration.test_mode && !input.cart.buyerIdentity?.isAuthenticated) {
-    console.log("[GWP transform] test mode active, buyer not authenticated, doing nothing");
-    return NO_CHANGES;
+  // Test mode restricts the offer to logged-in testers carrying the
+  // "gwp-test" tag (see GWP-PLAN.md, "test mode requires login and tag").
+  // The tag is HARDCODED here, not read from the config metafield:
+  // `Customer.hasAnyTag(tags: [...])` needs the tag list as a literal
+  // argument at query-build time (see cart_transform_run.graphql), so it
+  // can never be sourced from a value this same query reads elsewhere. The
+  // admin action UI no longer lets merchants type a custom tag for exactly
+  // this reason - it just tells them to tag testers with "gwp-test". If
+  // this literal ever changes, it must change in ALL THREE places at once:
+  // here, cart_validations_generate_run.ts, and gwp-add-to-cart.js's
+  // TEST_TAG constant - none of them can discover the others' value.
+  // While test mode is on, a cart missing either condition is treated
+  // exactly like status "draft" - the offer does not apply to it at all.
+  if (configuration.test_mode) {
+    const isAuthenticated = Boolean(input.cart.buyerIdentity?.isAuthenticated);
+    const hasTestTag = Boolean(input.cart.buyerIdentity?.customer?.hasTestTag);
+    if (!isAuthenticated || !hasTestTag) {
+      console.log("[GWP transform] test mode active, buyer missing login or the gwp-test tag, doing nothing", {
+        isAuthenticated,
+        hasTestTag,
+      });
+      return NO_CHANGES;
+    }
   }
 
   // The offer is US-only (see GWP-PLAN.md). This function used to have no

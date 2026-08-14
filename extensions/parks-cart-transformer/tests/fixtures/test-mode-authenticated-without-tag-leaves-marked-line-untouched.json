@@ -1,0 +1,47 @@
+{
+  "payload": {
+    "export": "cart-transform-run",
+    "target": "cart.transform.run",
+    "input": {
+      "localization": {
+        "country": {
+          "isoCode": "US"
+        }
+      },
+      "cart": {
+        "buyerIdentity": {
+          "isAuthenticated": true,
+          "customer": {
+            "hasTestTag": false
+          }
+        },
+        "lines": [
+          {
+            "id": "gid://shopify/CartLine/1",
+            "quantity": 1,
+            "merchandise": {
+              "__typename": "ProductVariant",
+              "id": "gid://shopify/ProductVariant/999"
+            },
+            "giftMarker": {
+              "value": "true"
+            }
+          }
+        ]
+      },
+      "shop": {
+        "metafield": {
+          "jsonValue": {
+            "status": "active",
+            "test_mode": true,
+            "min_subtotal": 100,
+            "gift_variant_id": "gid://shopify/ProductVariant/999"
+          }
+        }
+      }
+    },
+    "output": {
+      "operations": []
+    }
+  }
+}

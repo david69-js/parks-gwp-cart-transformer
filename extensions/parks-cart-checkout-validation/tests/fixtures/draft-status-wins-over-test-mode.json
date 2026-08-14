@@ -8,7 +8,10 @@
       },
       "cart": {
         "buyerIdentity": {
-          "isAuthenticated": true
+          "isAuthenticated": true,
+          "customer": {
+            "hasTestTag": true
+          }
         },
         "cost": {
           "subtotalAmount": {
