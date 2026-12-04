@@ -43,46 +43,17 @@
   var GIFT_MESSAGE_VALUE = 'Free Gift With Purchase';
   var syncing = false;
   var syncQueued = false;
-
-  // Tags every request this script sends through Liquid Ajax Cart, so the
-  // request-end listener can tell our own requests from the customer's and
-  // never react to them.
-  var GWP_INITIATOR = 'gwp-add-to-cart';
-
-  // Circuit breaker for every cart mutation this script makes (add, remove,
-  // quantity reset, combined threshold update).
-  //
-  // Why it exists: Liquid Ajax Cart dispatches 'liquid-ajax-cart:request-end'
-  // even when the request FAILED. A failed gift add leaves the cart exactly as
-  // it was ("qualifies, no gift"), so reacting to that event re-added the gift,
-  // failed again, and so on as fast as the network allowed. Confirmed live
-  // (Dec 2026): a gift variant Shopify could not add produced hundreds of
-  // /cart/add.js requests per second, Shopify answered with its HTML 429
-  // "Verifying your connection" page, and every cart request from that
-  // customer - their own +/-, remove and add-to-cart included - failed with
-  // "Unexpected token '<'". The customer could not buy anything.
-  //
-  // Three independent limits, so no single bug can reproduce that:
-  //   1. Back-off after each failure: 5s, 10s, 20s ... capped at 5 min.
-  //   2. Give up for this page view after MAX_CONSECUTIVE_FAILURES failures
-  //      in a row. Checkout's validation function still enforces the rules,
-  //      so stopping here never lets an invalid gift through.
-  //   3. Give up for this page view once MAX_MUTATIONS_PER_WINDOW mutations
-  //      have run within WINDOW_MS, even if they all succeeded - guards
-  //      against success loops, e.g. a gift line that gets added fine but
-  //      comes back unrecognised (property stripped or variant swapped by
-  //      another app), where every retry adds ANOTHER gift line. A real
-  //      customer crossing the threshold back and forth that often in one
-  //      minute isn't plausible; checkout's validation covers the rest.
-  var BASE_BACKOFF_MS = 5000;
-  var MAX_BACKOFF_MS = 5 * 60 * 1000;
-  var MAX_CONSECUTIVE_FAILURES = 3;
-  var MAX_MUTATIONS_PER_WINDOW = 6;
-  var WINDOW_MS = 60 * 1000;
-  var mutationTimestamps = [];
-  var consecutiveFailures = 0;
-  var blockedUntil = 0;
-  var gaveUp = false;
+  // If a cleanup removal gets rejected by the validation function (or fails
+  // for any other reason), Liquid Ajax Cart still dispatches
+  // 'liquid-ajax-cart:request-end' for the failed request, which
+  // immediately re-triggers syncGiftLine -> another removal attempt ->
+  // another failed request-end event, forever, as fast as the network
+  // allows. Confirmed live: this produced dozens of requests/second against
+  // the store. This cooldown caps retries to once per interval; the poll
+  // (10s) still guarantees eventual cleanup once whatever is blocking it
+  // resolves.
+  var CLEANUP_RETRY_COOLDOWN_MS = 5000;
+  var lastCleanupAttemptAt = 0;
 
   function hasLiquidAjaxCart() {
     return typeof window.liquidAjaxCart !== 'undefined' && window.liquidAjaxCart !== null;
@@ -137,8 +108,10 @@
   // the script logged "cleaning up" on every tick, and vanished the instant
   // the cache was refreshed by hand.
   //
-  // The event-driven path skips this when the request's response body is
-  // already a cart (change/update); see cartFromResponse.
+  // The event-driven path does NOT pay for this: watchLiquidAjaxCart passes
+  // `event.detail.cart` straight into syncGiftLine as cartOverride, so it
+  // never calls this at all. Only the poll and the initial sync fetch, which
+  // is exactly the request the poll already implied it was making.
   function getCart() {
     return fetch('/cart.js', {headers: {Accept: 'application/json'}}).then(function (res) {
       if (!res.ok) {
@@ -148,106 +121,45 @@
     });
   }
 
-  // Returns false (and logs why) when the circuit breaker says no mutation
-  // may be sent right now.
-  function mutationAllowed(label) {
-    if (gaveUp) {
-      return false;
-    }
-    var now = Date.now();
-    if (now < blockedUntil) {
-      console.log('[GWP] ' + label + ' skipped, backing off for another ' + Math.ceil((blockedUntil - now) / 1000) + 's');
-      return false;
-    }
-    mutationTimestamps = mutationTimestamps.filter(function (t) { return now - t < WINDOW_MS; });
-    if (mutationTimestamps.length >= MAX_MUTATIONS_PER_WINDOW) {
-      gaveUp = true;
-      console.error('[GWP] ' + mutationTimestamps.length + ' cart changes in the last ' + (WINDOW_MS / 1000) + 's, giving up on this page to avoid a loop');
-      return false;
-    }
-    mutationTimestamps.push(now);
-    return true;
-  }
-
-  function recordMutationResult(label, ok, detail) {
-    if (ok) {
-      consecutiveFailures = 0;
-      return;
-    }
-    consecutiveFailures += 1;
-    if (consecutiveFailures >= MAX_CONSECUTIVE_FAILURES) {
-      gaveUp = true;
-      console.error('[GWP] ' + label + ' failed ' + consecutiveFailures + ' times in a row, giving up on this page. Check the gift variant configured in the app (exists, in stock, published to Online Store).', detail);
-      return;
-    }
-    var backoff = Math.min(BASE_BACKOFF_MS * Math.pow(2, consecutiveFailures - 1), MAX_BACKOFF_MS);
-    blockedUntil = Date.now() + backoff;
-    console.warn('[GWP] ' + label + ' failed, retrying in ' + backoff / 1000 + 's at the earliest', detail);
-  }
-
-  // Runs one cart mutation through the circuit breaker and resolves to
-  // whether it succeeded. Liquid Ajax Cart's add/change/update don't return
-  // promises; the result arrives in `lastCallback`, so it is wrapped here.
-  //
   // Liquid Ajax Cart (https://liquid-ajax-cart.js.org) queues its requests -
-  // using its own methods means our mutation runs in the SAME queue as the
-  // theme's own actions (never concurrently), which is what avoids the cart
-  // getting stuck when we and the customer act at once.
-  function mutate(label, method, path, body) {
-    if (!mutationAllowed(label)) {
-      return Promise.resolve(false);
-    }
-
-    if (hasLiquidAjaxCart()) {
-      return new Promise(function (resolve) {
-        window.liquidAjaxCart[method](body, {
-          info: {initiator: GWP_INITIATOR},
-          lastCallback: function (requestState) {
-            var response = requestState && requestState.responseData;
-            var ok = !!(response && response.ok);
-            recordMutationResult(label, ok, response ? {status: response.status, body: response.body} : requestState && requestState.fetchError);
-            resolve(ok);
-          },
-        });
-      });
-    }
-
-    return fetch(path, {
-      method: 'POST',
-      headers: {'Content-Type': 'application/json', Accept: 'application/json'},
-      body: JSON.stringify(body),
-    })
-      .then(function (res) {
-        recordMutationResult(label, res.ok, {status: res.status});
-        return res.ok;
-      })
-      .catch(function (e) {
-        recordMutationResult(label, false, e);
-        return false;
-      });
-  }
-
+  // using its own add/change methods means our mutation runs in the SAME
+  // queue as the theme's own actions (never concurrently), which is what
+  // avoids the cart getting stuck when we and the customer act at once.
   function addGift() {
     var properties = {};
     properties[GIFT_MARKER_KEY] = 'true';
     properties[GIFT_MESSAGE_KEY] = GIFT_MESSAGE_VALUE;
     var items = [{id: giftVariantId, quantity: 1, properties: properties}];
-    return mutate('adding gift', 'add', '/cart/add.js', {items: items});
+
+    if (hasLiquidAjaxCart()) {
+      return window.liquidAjaxCart.add({items: items});
+    }
+
+    return fetch('/cart/add.js', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json', Accept: 'application/json'},
+      body: JSON.stringify({items: items}),
+    });
   }
 
   function setLineQuantity(lineKey, quantity) {
-    return mutate('setting gift quantity to ' + quantity, 'change', '/cart/change.js', {id: lineKey, quantity: quantity});
+    if (hasLiquidAjaxCart()) {
+      return window.liquidAjaxCart.change({id: lineKey, quantity: quantity});
+    }
+
+    return fetch('/cart/change.js', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json', Accept: 'application/json'},
+      body: JSON.stringify({id: lineKey, quantity: quantity}),
+    });
   }
 
   // Zeroes out a set of gift lines one at a time (not concurrently) so we
   // never fire overlapping /cart/change.js calls against the same cart.
-  // Stops at the first failure instead of pushing on.
   function removeLines(lines) {
     return lines.reduce(function (promise, line) {
-      return promise.then(function (ok) {
-        return ok ? setLineQuantity(line.key, 0) : false;
-      });
-    }, Promise.resolve(true));
+      return promise.then(function () { return setLineQuantity(line.key, 0); });
+    }, Promise.resolve());
   }
 
   // The cart & checkout validation function runs on every cart mutation,
@@ -368,13 +280,19 @@
 
       console.log('[GWP] cart change blocked by gift threshold validation - retrying as a combined update', updates);
 
-      // Through Liquid Ajax Cart's own public API (inside mutate), not a
-      // bare fetch - a bare fetch would change the cart server-side but the
-      // library would never learn about it, so its cached cart state and the
-      // DOM it's bound to would never update.
-      return mutate('combined threshold update', 'update', '/cart/update.js', {updates: updates});
-    }).catch(function (e) {
-      console.error('[GWP] combined threshold update failed', e);
+      // Through Liquid Ajax Cart's own public API, not a bare fetch - a
+      // bare fetch would change the cart server-side but the library would
+      // never learn about it, so its cached cart state and the DOM it's
+      // bound to would never update.
+      if (hasLiquidAjaxCart()) {
+        return window.liquidAjaxCart.update({updates: updates});
+      }
+
+      return fetch('/cart/update.js', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json', Accept: 'application/json'},
+        body: JSON.stringify({updates: updates}),
+      });
     });
   }
 
@@ -418,11 +336,6 @@
   }
 
   function syncGiftLine(cartOverride) {
-    // Circuit breaker tripped: stop touching the cart at all on this page,
-    // the poll included. Checkout's validation still enforces the offer.
-    if (gaveUp) {
-      return;
-    }
     if (syncing) {
       syncQueued = true;
       return;
@@ -439,6 +352,12 @@
             status: config.status, country: config.country, currency: config.currency, giftLineCount: giftLines.length,
           });
           if (giftLines.length > 0) {
+            var now = Date.now();
+            if (now - lastCleanupAttemptAt < CLEANUP_RETRY_COOLDOWN_MS) {
+              console.log('[GWP] cleanup already attempted recently, waiting before retrying');
+              return;
+            }
+            lastCleanupAttemptAt = now;
             return removeLines(giftLines);
           }
           return;
@@ -503,33 +422,14 @@
       });
   }
 
-  // A change/update/cart.js response body IS the cart; an add.js response is
-  // only the added items. Use the cart when we have it, else fetch it.
-  function cartFromResponse(response) {
-    var body = response && response.body;
-    return body && Array.isArray(body.items) && body.token ? body : undefined;
-  }
-
   // Preferred path: Liquid Ajax Cart dispatches this after every cart
-  // request it performs (its own queue AND ours, since we use its API too).
-  // The event carries only `requestState`, not the cart itself.
-  //
-  // Two kinds of request are deliberately ignored - reacting to either is
-  // what used to loop:
-  //   - our own (tagged GWP_INITIATOR): the cart is already the way we
-  //     just made it, and if our change didn't stick, retrying it here is
-  //     exactly the loop. The next customer action or the poll re-checks.
-  //   - failed ones: a failed request changed nothing, so there is nothing
-  //     new to react to. While Shopify is rate-limiting the customer, every
-  //     request fails - reacting would only make it worse.
+  // request it performs (its own queue AND ours, since we use its API too),
+  // with the fresh cart already in event.detail.cart - no extra fetch,
+  // and no risk of racing an in-flight request since everything is queued.
   function watchLiquidAjaxCart() {
     document.addEventListener('liquid-ajax-cart:request-end', function (event) {
-      var state = event.detail && event.detail.requestState;
-      if (!state) return;
-      if (state.info && state.info.initiator === GWP_INITIATOR) return;
-      var response = state.responseData;
-      if (!response || !response.ok) return;
-      syncGiftLine(cartFromResponse(response));
+      var cart = event.detail && event.detail.cart;
+      syncGiftLine(cart);
     });
     document.addEventListener('liquid-ajax-cart:init', function () {
       syncGiftLine();
