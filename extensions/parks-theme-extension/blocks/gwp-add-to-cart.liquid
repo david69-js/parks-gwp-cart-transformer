@@ -5,10 +5,12 @@
   Requires the metafield definition to have storefront read access - the
   admin extension creates that definition the first time it saves a config.
 
-  This embed owns all storefront gift logic and settings: which variant is
-  the gift, the threshold, the stock check, adding/removing it, and whether
-  the cart progress bar shows the gift (block setting below). The theme has
-  no gift settings: it only draws the bar, from window.ParksGWP.
+  This embed adds/removes the gift line. All gift settings live in the app's
+  admin action (no theme settings, no block settings here). The theme's cart
+  progress bar reads a copy of the same config (`shop.metafields.parks_gwp
+  .config`, written alongside this one) and is rendered in Liquid; this
+  embed only asks Liquid Ajax Cart to re-render it when the gift's stock or
+  product status changes while the page is open.
 {% endcomment %}
 {% assign gwp_config = shop.metafields['$app:gwp']['config'] %}
 {% if gwp_config.value.gift_variant_id %}
@@ -48,7 +50,7 @@
       "country": {{ localization.country.iso_code | json }},
       "currency": {{ cart.currency.iso_code | json }},
       "test_mode": {{ gwp_config.value.test_mode | json }},
-      "show_in_progress_bar": {{ block.settings.show_in_progress_bar | json }},
+      "show_in_progress_bar": {{ gwp_config.value.show_in_progress_bar | json }},
       "customer_tags": {% if customer %}{{ customer.tags | json }}{% else %}[]{% endif %}
     }
   </script>
@@ -59,14 +61,6 @@
 {
   "name": "Gift With Purchase",
   "target": "body",
-  "settings": [
-    {
-      "type": "checkbox",
-      "id": "show_in_progress_bar",
-      "label": "Show the gift in the cart progress bar",
-      "info": "The bar fills up to the minimum subtotal set in the app, and only shows the gift while the offer applies and the gift is in stock.",
-      "default": true
-    }
-  ]
+  "settings": []
 }
 {% endschema %}

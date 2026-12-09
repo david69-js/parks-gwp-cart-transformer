@@ -94,22 +94,62 @@
     return true;
   }
 
-  // Stock check: false means Shopify would refuse to add the gift (out of
-  // stock, or the variant no longer exists). In that case we never try to
-  // add it - a refused add is what used to start the request loop - the
-  // theme's progress bar stops showing it, and a gift line already in the
-  // cart is removed like any other "offer doesn't apply" case, since with no
-  // stock it would only block checkout.
+  // Stock check: false means Shopify would refuse to add the gift (sold out,
+  // product set to draft/unpublished, or the variant no longer exists). In
+  // that case we never try to add it - a refused add is what used to start
+  // the request loop - the theme's progress bar stops showing it, and a gift
+  // line still in the cart is removed like any other "offer doesn't apply"
+  // case.
   //
-  // Set once by resolveGiftAvailability() before anything else runs.
+  // Set by resolveGiftAvailability() before anything else runs, then kept
+  // current by refreshGiftStock() for as long as the tab stays open.
   var giftAvailable = null;
+  var giftCheckedAt = 0;
+  var giftHandle = null;
+  var lastAddAttemptAt = 0;
 
   function giftInStock() {
     return giftAvailable === true;
   }
 
   var STOCK_CACHE_KEY = 'gwp:gift-available:' + giftVariantId;
-  var STOCK_CACHE_MS = 5 * 60 * 1000;
+  // How old an answer may be before it's asked again. Short on purpose: the
+  // merchant expects drafting, restocking or re-activating the gift product
+  // to show up in an open storefront within seconds, not minutes (each
+  // re-check is a single GET of /products/<handle>.js).
+  var STOCK_RECHECK_ACTIVITY_MS = 5 * 1000; // customer touched the cart / came back to the tab
+  var STOCK_RECHECK_POLL_MS = 15 * 1000;    // background 10s poll, visible tabs only
+  var STOCK_CACHE_MS = 15 * 1000;           // sessionStorage, reused across page loads
+  // Re-check right away when the cart contradicts us, but never more than
+  // once per this gap, so a disagreement can't turn into a request loop.
+  var STOCK_CONFLICT_RECHECK_MS = 3 * 1000;
+  // Never re-add the gift sooner than this after the last attempt. If
+  // Shopify refuses the add for a reason the stock check can't see, this is
+  // what stops "add -> refused -> request-end -> sync -> add" from looping.
+  var ADD_RETRY_MS = 10 * 1000;
+
+  var storefrontRoot = (window.Shopify && window.Shopify.routes && window.Shopify.routes.root) || '/';
+
+  function fetchGiftProduct(handle) {
+    return fetch(storefrontRoot + 'products/' + handle + '.js', {headers: {Accept: 'application/json'}}).then(function (r) {
+      if (r.status === 404) return null; // draft, unpublished, deleted - or renamed
+      if (!r.ok) throw new Error('product lookup failed (' + r.status + ')');
+      return r.json();
+    });
+  }
+
+  // /variants/<id> redirects to the gift's product page, which gives us the
+  // handle. 404 = the variant isn't on the storefront at all (product set to
+  // draft/unpublished, or deleted). Confirmed live with a drafted gift.
+  function lookUpGiftHandle() {
+    return fetch(storefrontRoot + 'variants/' + giftVariantId, {method: 'HEAD'}).then(function (res) {
+      if (res.status === 404) return null;
+      if (!res.ok) throw new Error('variant lookup failed (' + res.status + ')');
+      var match = new URL(res.url).pathname.match(/\/products\/([^/?#]+)/);
+      if (!match) throw new Error('variant lookup did not land on a product: ' + res.url);
+      return match[1];
+    });
+  }
 
   // Where the answer comes from, cheapest first:
   //   1. The embed's Liquid (`gift_available` in #gwp-config) - free, but
@@ -117,50 +157,107 @@
   //      (Liquid can't look a variant up by ID). Configs saved before that
   //      was added have `null` here; confirmed live, that silently let an
   //      out-of-stock gift keep showing in the bar.
-  //   2. Otherwise ask the storefront: /variants/<id> redirects to the
-  //      gift's product page, whose /products/<handle>.js says whether the
-  //      variant is available. Cached in sessionStorage for 5 minutes so it
-  //      costs two requests per session, not per page.
-  // If neither can answer (network error, rate limit), the gift is NOT
-  // offered on this page: failing closed means a bar without the gift,
-  // never a bar promising a gift that can't be added.
-  function resolveGiftAvailability() {
-    if (typeof config.gift_available === 'boolean') {
+  //   2. sessionStorage, if answered in the last STOCK_CACHE_MS.
+  //   3. The storefront: /products/<handle>.js says whether the variant is
+  //      available. The handle is looked up once (two requests), then each
+  //      re-check is one request. A 404 on a known handle is looked up
+  //      again before believing it, in case the product was renamed.
+  // If none can answer (network error, rate limit) on first load, the gift
+  // is NOT offered: failing closed means a bar without the gift, never a bar
+  // promising a gift that can't be added.
+  // `fresh` skips the Liquid answer and the cache (re-checks, below).
+  function resolveGiftAvailability(fresh) {
+    if (!fresh && typeof config.gift_available === 'boolean') {
       return Promise.resolve({available: config.gift_available, source: 'liquid'});
     }
 
-    try {
-      var cached = JSON.parse(window.sessionStorage.getItem(STOCK_CACHE_KEY));
-      if (cached && Date.now() - cached.at < STOCK_CACHE_MS) {
-        return Promise.resolve({available: cached.available, source: 'cache'});
-      }
-    } catch (e) {}
+    if (!fresh) {
+      try {
+        var cached = JSON.parse(window.sessionStorage.getItem(STOCK_CACHE_KEY));
+        if (cached && Date.now() - cached.at < STOCK_CACHE_MS) {
+          giftHandle = cached.handle || null;
+          return Promise.resolve({available: cached.available, source: 'cache'});
+        }
+      } catch (e) {}
+    }
 
-    var root = (window.Shopify && window.Shopify.routes && window.Shopify.routes.root) || '/';
-
-    return fetch(root + 'variants/' + giftVariantId, {method: 'HEAD'})
-      .then(function (res) {
-        if (res.status === 404) return null; // variant no longer exists
-        if (!res.ok) throw new Error('variant lookup failed (' + res.status + ')');
-        var match = new URL(res.url).pathname.match(/\/products\/([^/]+)/);
-        if (!match) throw new Error('variant lookup did not land on a product: ' + res.url);
-        return fetch(root + 'products/' + match[1] + '.js', {headers: {Accept: 'application/json'}}).then(function (r) {
-          if (!r.ok) throw new Error('product lookup failed (' + r.status + ')');
-          return r.json();
+    var knownHandle = giftHandle;
+    var productPromise = knownHandle
+      ? fetchGiftProduct(knownHandle).then(function (product) {
+          return product || lookUpGiftHandle().then(function (handle) {
+            giftHandle = handle;
+            return handle && handle !== knownHandle ? fetchGiftProduct(handle) : null;
+          });
+        })
+      : lookUpGiftHandle().then(function (handle) {
+          giftHandle = handle;
+          return handle ? fetchGiftProduct(handle) : null;
         });
-      })
+
+    return productPromise
       .then(function (product) {
         var variant = product && product.variants.filter(function (v) { return v.id === giftVariantId; })[0];
         var available = Boolean(variant && variant.available);
         try {
-          window.sessionStorage.setItem(STOCK_CACHE_KEY, JSON.stringify({available: available, at: Date.now()}));
+          window.sessionStorage.setItem(STOCK_CACHE_KEY, JSON.stringify({available: available, handle: giftHandle, at: Date.now()}));
         } catch (e) {}
         return {available: available, source: 'storefront'};
       })
       .catch(function (e) {
-        console.warn('[GWP] could not check the gift stock, not offering the gift on this page', e);
+        console.warn('[GWP] could not check the gift stock', e);
         return {available: false, source: 'error'};
       });
+  }
+
+  // The answer above is NOT a one-off: stock and product status change
+  // while tabs stay open. Confirmed live:
+  //   - a tab opened while the gift was sold out kept believing it after it
+  //     was restocked, removing the gift every 10s while a newer tab on the
+  //     same cart re-added it - the gift blinked in and out of the drawer;
+  //   - drafting the gift product makes Shopify drop the gift line from the
+  //     cart on its own, but the open tab kept the "gift unlocked" bar and
+  //     kept trying to re-add it, and re-activating it took minutes to show.
+  // So the answer is re-checked on every sync once it is older than the
+  // trigger's limit (see the STOCK_RECHECK_* values), and right away when
+  // the cart contradicts it: a gift line is there although we think it's
+  // unavailable (someone could add it, so it's probably back), or our own
+  // add didn't stick (Shopify probably refused it).
+  // A failed re-check keeps the last known answer instead of flipping it.
+  function refreshGiftStock(giftLines, trigger) {
+    if (!offerApplies()) return Promise.resolve();
+
+    var age = Date.now() - giftCheckedAt;
+    var contradicted =
+      (!giftInStock() && giftLines.length > 0) ||
+      (giftInStock() && giftLines.length === 0 && lastAddAttemptAt > giftCheckedAt);
+    var maxAge = trigger === 'poll' ? STOCK_RECHECK_POLL_MS : STOCK_RECHECK_ACTIVITY_MS;
+    var hidden = trigger === 'poll' && document.visibilityState === 'hidden';
+
+    var needed = (contradicted && age >= STOCK_CONFLICT_RECHECK_MS) || (!hidden && age >= maxAge);
+    if (!needed) return Promise.resolve();
+
+    giftCheckedAt = Date.now();
+    return resolveGiftAvailability(true).then(function (result) {
+      if (result.source === 'error' || result.available === giftAvailable) return;
+      console.log('[GWP] gift availability changed', {variantId: giftVariantId, available: result.available});
+      giftAvailable = result.available;
+      onGiftAvailabilityChanged();
+    });
+  }
+
+  // The theme's progress bar is rendered in Liquid (it checks the gift's
+  // stock itself) and only re-rendered when Liquid Ajax Cart makes a cart
+  // request. So when the answer changes with no cart activity, ask for a
+  // no-op update: the drawer - bar and lines - is re-rendered from the
+  // server. Needed both ways: a drafted gift is dropped from the cart by
+  // Shopify without any request from this page, and a re-activated one has
+  // to bring the gift track back. `gwp:ready` is re-announced too, for
+  // anything else listening to window.ParksGWP.
+  function onGiftAvailabilityChanged() {
+    document.dispatchEvent(new CustomEvent('gwp:ready', {detail: window.ParksGWP}));
+    if (hasLiquidAjaxCart()) {
+      window.liquidAjaxCart.update({});
+    }
   }
 
   // Everything that decides whether the gift is on offer right now.
@@ -426,7 +523,9 @@
     };
   }
 
-  function syncGiftLine(cartOverride) {
+  // `trigger`: 'poll' for the background 10s poll, anything else means the
+  // customer just did something (cart request, page load, back to the tab).
+  function syncGiftLine(cartOverride, trigger) {
     if (syncing) {
       syncQueued = true;
       return;
@@ -434,6 +533,9 @@
     syncing = true;
 
     Promise.resolve(cartOverride || getCart())
+      .then(function (cart) {
+        return refreshGiftStock(cart.items.filter(isMarkedGiftLine), trigger).then(function () { return cart; });
+      })
       .then(function (cart) {
         var giftLines = cart.items.filter(isMarkedGiftLine);
         var applies = offerActive();
@@ -482,7 +584,12 @@
         // parks-cart-transformer). If it hasn't run/failed, duplicates can
         // still reach checkout, where the validation function blocks it.
         if (giftLines.length === 0) {
+          if (Date.now() - lastAddAttemptAt < ADD_RETRY_MS) {
+            console.log('[GWP] gift add attempted recently and did not stick, waiting before retrying');
+            return;
+          }
           console.log('[GWP] adding gift');
+          lastAddAttemptAt = Date.now();
           return addGift();
         }
         if (giftLines.length === 1 && giftLines[0].quantity !== 1) {
@@ -531,7 +638,7 @@
   }
 
   function pollCart() {
-    setInterval(function () { syncGiftLine(); }, 10000);
+    setInterval(function () { syncGiftLine(null, 'poll'); }, 10000);
   }
 
   // Installed first, and unconditionally - any cart mutation on the page,
@@ -543,6 +650,7 @@
   // an out-of-stock gift, or the bar could briefly promise one.
   resolveGiftAvailability().then(function (result) {
     giftAvailable = result.available;
+    giftCheckedAt = Date.now();
     console.log('[GWP] gift stock', {variantId: giftVariantId, available: result.available, source: result.source});
 
     // Public, read-only view of the offer for the theme, which has no gift
@@ -565,6 +673,13 @@
     watchLiquidAjaxCart();
     watchCommonCartEvents();
     pollCart();
+
+    // Coming back to a tab that sat in the background (e.g. after changing
+    // the gift product in the admin) re-checks right away instead of
+    // waiting for the next poll.
+    document.addEventListener('visibilitychange', function () {
+      if (document.visibilityState === 'visible') syncGiftLine();
+    });
 
     if (document.readyState === 'loading') {
       document.addEventListener('DOMContentLoaded', function () { syncGiftLine(); });

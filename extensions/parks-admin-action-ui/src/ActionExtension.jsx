@@ -9,6 +9,14 @@ export default async () => {
 const NAMESPACE = "$app:gwp";
 const KEY = "config";
 
+// Copy of the same config for the THEME. The app's own `$app:gwp` metafield
+// can only be read by this app's extensions (the embed); theme Liquid can't
+// rely on it - Shopify recommends a merchant-owned namespace for that. The
+// theme's cart progress bar (snippets/cart-progress-bar.liquid) reads this
+// as `shop.metafields.parks_gwp.config`. Written in the same atomic
+// metafieldsSet call as the app's copy, so the two can never disagree.
+const THEME_NAMESPACE = "parks_gwp";
+
 const PRODUCT_FIELDS = `
   id
   title
@@ -168,6 +176,7 @@ function Extension() {
   const [minSubtotal, setMinSubtotal] = useState('');
   const [status, setStatus] = useState('active');
   const [testMode, setTestMode] = useState(false);
+  const [showInProgressBar, setShowInProgressBar] = useState(true);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState(null);
@@ -226,6 +235,7 @@ function Extension() {
         // working exactly as before this setting existed.
         setStatus(existing?.status === 'draft' ? 'draft' : 'active');
         setTestMode(Boolean(existing?.test_mode));
+        setShowInProgressBar(existing?.show_in_progress_bar !== false);
 
         let product = null;
 
@@ -320,6 +330,8 @@ function Extension() {
         // check the gift is in stock before offering or adding it.
         gift_product_handle: productHandle,
         test_mode: testMode,
+        // Read by the theme's cart progress bar (see THEME_NAMESPACE).
+        show_in_progress_bar: showInProgressBar,
         // The test tag itself is NOT saved here anymore - both server-side
         // Functions have "gwp-test" hardcoded into their GraphQL queries
         // (see cart_transform_run.graphql / cart_validations_generate_run.graphql),
@@ -335,19 +347,16 @@ function Extension() {
       await ensureCartTransformActive();
 
       const result = await adminFetch(
-        `mutation SetGwpConfig($ownerId: ID!, $namespace: String!, $key: String!, $value: String!) {
-          metafieldsSet(metafields: [{
-            ownerId: $ownerId,
-            namespace: $namespace,
-            key: $key,
-            type: "json",
-            value: $value
-          }]) {
+        `mutation SetGwpConfig($ownerId: ID!, $namespace: String!, $themeNamespace: String!, $key: String!, $value: String!) {
+          metafieldsSet(metafields: [
+            {ownerId: $ownerId, namespace: $namespace, key: $key, type: "json", value: $value},
+            {ownerId: $ownerId, namespace: $themeNamespace, key: $key, type: "json", value: $value}
+          ]) {
             metafields { id namespace key value }
             userErrors { field message code }
           }
         }`,
-        {ownerId: shopId, namespace: NAMESPACE, key: KEY, value},
+        {ownerId: shopId, namespace: NAMESPACE, themeNamespace: THEME_NAMESPACE, key: KEY, value},
       );
 
       console.log("GWP save result", result.metafieldsSet);
@@ -415,6 +424,12 @@ function Extension() {
               details="While on, only logged-in customers tagged &quot;gwp-test&quot; get the gift. Everyone else sees no change."
               checked={testMode}
               onChange={(e) => setTestMode(e.currentTarget.checked)}
+            />
+            <s-switch
+              label="Show the gift in the cart progress bar"
+              details="The theme's cart progress bar fills up to the minimum subtotal and shows the gift - only while the offer applies and the gift is in stock and published."
+              checked={showInProgressBar}
+              onChange={(e) => setShowInProgressBar(e.currentTarget.checked)}
             />
             {testMode && (
               <s-banner tone="info">
