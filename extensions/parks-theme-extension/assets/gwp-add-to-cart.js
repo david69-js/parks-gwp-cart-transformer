@@ -94,6 +94,97 @@
     return true;
   }
 
+  // Stock check: false means Shopify would refuse to add the gift (out of
+  // stock, or the variant no longer exists). In that case we never try to
+  // add it - a refused add is what used to start the request loop - the
+  // theme's progress bar stops showing it, and a gift line already in the
+  // cart is removed like any other "offer doesn't apply" case, since with no
+  // stock it would only block checkout.
+  //
+  // Set once by resolveGiftAvailability() before anything else runs.
+  var giftAvailable = null;
+
+  function giftInStock() {
+    return giftAvailable === true;
+  }
+
+  var STOCK_CACHE_KEY = 'gwp:gift-available:' + giftVariantId;
+  var STOCK_CACHE_MS = 5 * 60 * 1000;
+
+  // Where the answer comes from, cheapest first:
+  //   1. The embed's Liquid (`gift_available` in #gwp-config) - free, but
+  //      only possible when the saved config has the gift product's handle
+  //      (Liquid can't look a variant up by ID). Configs saved before that
+  //      was added have `null` here; confirmed live, that silently let an
+  //      out-of-stock gift keep showing in the bar.
+  //   2. Otherwise ask the storefront: /variants/<id> redirects to the
+  //      gift's product page, whose /products/<handle>.js says whether the
+  //      variant is available. Cached in sessionStorage for 5 minutes so it
+  //      costs two requests per session, not per page.
+  // If neither can answer (network error, rate limit), the gift is NOT
+  // offered on this page: failing closed means a bar without the gift,
+  // never a bar promising a gift that can't be added.
+  function resolveGiftAvailability() {
+    if (typeof config.gift_available === 'boolean') {
+      return Promise.resolve({available: config.gift_available, source: 'liquid'});
+    }
+
+    try {
+      var cached = JSON.parse(window.sessionStorage.getItem(STOCK_CACHE_KEY));
+      if (cached && Date.now() - cached.at < STOCK_CACHE_MS) {
+        return Promise.resolve({available: cached.available, source: 'cache'});
+      }
+    } catch (e) {}
+
+    var root = (window.Shopify && window.Shopify.routes && window.Shopify.routes.root) || '/';
+
+    return fetch(root + 'variants/' + giftVariantId, {method: 'HEAD'})
+      .then(function (res) {
+        if (res.status === 404) return null; // variant no longer exists
+        if (!res.ok) throw new Error('variant lookup failed (' + res.status + ')');
+        var match = new URL(res.url).pathname.match(/\/products\/([^/]+)/);
+        if (!match) throw new Error('variant lookup did not land on a product: ' + res.url);
+        return fetch(root + 'products/' + match[1] + '.js', {headers: {Accept: 'application/json'}}).then(function (r) {
+          if (!r.ok) throw new Error('product lookup failed (' + r.status + ')');
+          return r.json();
+        });
+      })
+      .then(function (product) {
+        var variant = product && product.variants.filter(function (v) { return v.id === giftVariantId; })[0];
+        var available = Boolean(variant && variant.available);
+        try {
+          window.sessionStorage.setItem(STOCK_CACHE_KEY, JSON.stringify({available: available, at: Date.now()}));
+        } catch (e) {}
+        return {available: available, source: 'storefront'};
+      })
+      .catch(function (e) {
+        console.warn('[GWP] could not check the gift stock, not offering the gift on this page', e);
+        return {available: false, source: 'error'};
+      });
+  }
+
+  // Everything that decides whether the gift is on offer right now.
+  function offerActive() {
+    return offerApplies() && giftInStock();
+  }
+
+  // Measured BEFORE discounts, and this has to stay identical to the
+  // validation function's `qualifyingSubtotal` - if the two disagree, this
+  // script hands the customer a gift that checkout then refuses, or
+  // withholds one that checkout would have allowed. Also used by the theme's
+  // progress bar (via window.ParksGWP), so bar and gift always agree.
+  //
+  // `original_line_price` is the line's price before any discount;
+  // `items_subtotal_price` (used before) is already net of them, which is
+  // what made a $100 cart with a $30 code stop qualifying at $70. Gift
+  // lines are skipped outright: a gift never helps earn itself. In cents.
+  function qualifyingSubtotal(cart) {
+    return cart.items.reduce(function (total, item) {
+      if (isMarkedGiftLine(item)) return total;
+      return total + (item.original_line_price != null ? item.original_line_price : item.line_price);
+    }, 0);
+  }
+
   // Always ask the server. This used to return Liquid Ajax Cart's cached
   // cart when it had one, which quietly broke the 10s poll - the one thing
   // that is supposed to be the last-resort safety net.
@@ -345,11 +436,11 @@
     Promise.resolve(cartOverride || getCart())
       .then(function (cart) {
         var giftLines = cart.items.filter(isMarkedGiftLine);
-        var applies = offerApplies();
+        var applies = offerActive();
 
         if (!applies) {
-          console.log('[GWP] offer does not apply right now (status/country/currency/test mode), cleaning up', {
-            status: config.status, country: config.country, currency: config.currency, giftLineCount: giftLines.length,
+          console.log('[GWP] offer does not apply right now (status/country/currency/test mode/out of stock), cleaning up', {
+            status: config.status, country: config.country, currency: config.currency, giftAvailable: giftAvailable, giftLineCount: giftLines.length,
           });
           if (giftLines.length > 0) {
             var now = Date.now();
@@ -363,23 +454,11 @@
           return;
         }
 
-        // Measured BEFORE discounts, and this has to stay identical to the
-        // validation function's `qualifyingSubtotal` - if the two disagree,
-        // this script hands the customer a gift that checkout then refuses,
-        // or withholds one that checkout would have allowed.
-        //
-        // `original_line_price` is the line's price before any discount;
-        // `items_subtotal_price` (used before) is already net of them, which
-        // is what made a $100 cart with a $30 code stop qualifying at $70.
-        // Gift lines are skipped outright: a gift never helps earn itself.
-        var qualifyingSubtotal = cart.items.reduce(function (total, item) {
-          if (isMarkedGiftLine(item)) return total;
-          return total + (item.original_line_price != null ? item.original_line_price : item.line_price);
-        }, 0);
-        var qualifies = qualifyingSubtotal / 100 >= minSubtotal;
+        var subtotal = qualifyingSubtotal(cart);
+        var qualifies = subtotal / 100 >= minSubtotal;
 
         console.log('[GWP] sync', {
-          qualifyingSubtotal: qualifyingSubtotal / 100,
+          qualifyingSubtotal: subtotal / 100,
           cartSubtotalAfterDiscounts: (cart.items_subtotal_price != null ? cart.items_subtotal_price : cart.total_price) / 100,
           minSubtotal: minSubtotal,
           qualifies: qualifies,
@@ -459,15 +538,38 @@
   // by any theme control or app, can hit the threshold deadlock above.
   installGiftThresholdRetry();
 
-  // Registered unconditionally (harmless if unused): Liquid Ajax Cart might
-  // not be initialized yet at this exact point even if the theme uses it.
-  watchLiquidAjaxCart();
-  watchCommonCartEvents();
-  pollCart();
+  // Nothing touches the cart, and the theme isn't told anything, until we
+  // know whether the gift is in stock - otherwise the first sync could add
+  // an out-of-stock gift, or the bar could briefly promise one.
+  resolveGiftAvailability().then(function (result) {
+    giftAvailable = result.available;
+    console.log('[GWP] gift stock', {variantId: giftVariantId, available: result.available, source: result.source});
 
-  if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', function () { syncGiftLine(); });
-  } else {
-    syncGiftLine();
-  }
+    // Public, read-only view of the offer for the theme, which has no gift
+    // settings of its own and only draws the progress bar: whether the gift
+    // is on offer (status, market, test mode, stock), the threshold, whether
+    // the bar should show it (embed setting), and which lines are the gift
+    // are all decided here, once. Announced with a `gwp:ready` event; until
+    // then the theme shows the bar without the gift.
+    window.ParksGWP = {
+      isActive: offerActive,
+      showInProgressBar: config.show_in_progress_bar !== false,
+      minSubtotal: minSubtotal,
+      isGiftLine: isMarkedGiftLine,
+      qualifyingSubtotal: qualifyingSubtotal,
+    };
+    document.dispatchEvent(new CustomEvent('gwp:ready', {detail: window.ParksGWP}));
+
+    // Liquid Ajax Cart may already be initialized by now; the initial sync
+    // below covers that, and these catch everything after it.
+    watchLiquidAjaxCart();
+    watchCommonCartEvents();
+    pollCart();
+
+    if (document.readyState === 'loading') {
+      document.addEventListener('DOMContentLoaded', function () { syncGiftLine(); });
+    } else {
+      syncGiftLine();
+    }
+  });
 })();

@@ -12,6 +12,7 @@ const KEY = "config";
 const PRODUCT_FIELDS = `
   id
   title
+  handle
   variants(first: 100) {
     nodes {
       id
@@ -160,6 +161,7 @@ function Extension() {
   const {close, data, resourcePicker} = shopify;
 
   const [productTitle, setProductTitle] = useState('');
+  const [productHandle, setProductHandle] = useState('');
   const [variants, setVariants] = useState([]);
   const [shopId, setShopId] = useState(null);
   const [giftVariantId, setGiftVariantId] = useState('');
@@ -173,6 +175,7 @@ function Extension() {
   function applyProduct(product, presetVariantId) {
     const productVariants = product.variants.nodes;
     setProductTitle(product.title);
+    setProductHandle(product.handle);
     setVariants(productVariants);
 
     const presetIsOnThisProduct = productVariants.some(
@@ -312,6 +315,10 @@ function Extension() {
         status: status,
         min_subtotal: parsedMinSubtotal,
         gift_variant_id: giftVariantId,
+        // The theme app extension looks the gift product up by handle
+        // (`all_products[handle]` - Liquid can't look a variant up by ID) to
+        // check the gift is in stock before offering or adding it.
+        gift_product_handle: productHandle,
         test_mode: testMode,
         // The test tag itself is NOT saved here anymore - both server-side
         // Functions have "gwp-test" hardcoded into their GraphQL queries

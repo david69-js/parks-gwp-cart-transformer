@@ -4,17 +4,51 @@
   the free gift line as the cart subtotal crosses the threshold.
   Requires the metafield definition to have storefront read access - the
   admin extension creates that definition the first time it saves a config.
+
+  This embed owns all storefront gift logic and settings: which variant is
+  the gift, the threshold, the stock check, adding/removing it, and whether
+  the cart progress bar shows the gift (block setting below). The theme has
+  no gift settings: it only draws the bar, from window.ParksGWP.
 {% endcomment %}
 {% assign gwp_config = shop.metafields['$app:gwp']['config'] %}
 {% if gwp_config.value.gift_variant_id %}
+  {%- liquid
+    # Stock check. Liquid can't look a variant up by ID, so the admin action
+    # saves the gift product's handle next to the variant ID.
+    #   true  - the gift variant can be sold
+    #   false - it can't (out of stock, deleted, or the saved handle no
+    #           longer finds it): the script won't add it
+    #   null  - not checked: config saved before the handle was stored.
+    #           Re-save it in the admin action to turn the check on.
+    # `available` is false exactly when Shopify would refuse the add:
+    # inventory tracked, none left, and "continue selling" off.
+    assign gift_available = nil
+    assign gift_variant_number = gwp_config.value.gift_variant_id | split: '/' | last | plus: 0
+    assign gift_product_handle = gwp_config.value.gift_product_handle
+
+    if gift_product_handle != blank
+      assign gift_available = false
+      assign gift_product = all_products[gift_product_handle]
+      if gift_product.id
+        for variant in gift_product.variants
+          if variant.id == gift_variant_number
+            assign gift_available = variant.available
+            break
+          endif
+        endfor
+      endif
+    endif
+  -%}
   <script type="application/json" id="gwp-config">
     {
       "status": {{ gwp_config.value.status | default: 'active' | json }},
       "min_subtotal": {{ gwp_config.value.min_subtotal | json }},
       "gift_variant_id": {{ gwp_config.value.gift_variant_id | json }},
+      "gift_available": {{ gift_available | json }},
       "country": {{ localization.country.iso_code | json }},
       "currency": {{ cart.currency.iso_code | json }},
       "test_mode": {{ gwp_config.value.test_mode | json }},
+      "show_in_progress_bar": {{ block.settings.show_in_progress_bar | json }},
       "customer_tags": {% if customer %}{{ customer.tags | json }}{% else %}[]{% endif %}
     }
   </script>
@@ -25,6 +59,14 @@
 {
   "name": "Gift With Purchase",
   "target": "body",
-  "settings": []
+  "settings": [
+    {
+      "type": "checkbox",
+      "id": "show_in_progress_bar",
+      "label": "Show the gift in the cart progress bar",
+      "info": "The bar fills up to the minimum subtotal set in the app, and only shows the gift while the offer applies and the gift is in stock.",
+      "default": true
+    }
+  ]
 }
 {% endschema %}
