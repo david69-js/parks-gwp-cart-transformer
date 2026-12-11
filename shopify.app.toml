@@ -14,3 +14,8 @@ scopes = "read_customers,read_products,write_cart_transforms,write_products,writ
 
 [auth]
 redirect_urls = [ "https://shopify.dev/apps/default-app-home/api/auth" ]
+
+[network_access]
+# The theme app extension only calls the storefront itself (/cart/*.js,
+# /products/*.js, /variants/*); it contacts no other servers.
+allowed_sources = []
